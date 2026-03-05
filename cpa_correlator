@@ -1,0 +1,219 @@
+"""
+Google Ads — CPA Correlation Analysis
+======================================
+Analyzes how CPA (Cost / conv.) correlates with campaign performance
+metrics using Spearman correlation and IQR-based outlier removal.
+
+X-axis: Cost / conv. (CPA)
+Y-axis: Conv. rate, Cost, Avg. CPC, Avg. CPM, CTR, Conversions,
+        Avg. impr. freq. / user, Conv. value / cost
+
+Usage:
+    from correlation_analysis import correlation_cpa_analysis
+    correlation_cpa_analysis('path/to/your_report.csv')
+
+Requirements:
+    pip install pandas matplotlib seaborn numpy scipy
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy import stats
+import warnings
+warnings.filterwarnings('ignore')
+
+
+# =============================================================================
+# UTILITIES
+# =============================================================================
+
+def _find_time_column(columns):
+    """Auto-detect time grouping column (EN/ES)."""
+    time_names = [
+        'Week', 'Semana', 'Day', 'Día', 'Dia',
+        'Date', 'Fecha', 'Month', 'Mes'
+    ]
+    for name in time_names:
+        match = next((c for c in columns if c.strip().lower() == name.lower()), None)
+        if match:
+            return match
+    return None
+
+
+def _clean_numeric_value(v):
+    """Clean a single value from Google Ads CSV formatting."""
+    if pd.isna(v):
+        return np.nan
+    s = str(v).strip()
+    if s in ['--', '-', '', 'N/A']:
+        return np.nan
+    if s.startswith('<'):
+        return 0.05
+    if s.startswith('>'):
+        return 0.95
+    s = s.replace('%', '').replace('€', '').replace('$', '').replace('£', '')
+    s = s.replace('\xa0', '').replace(' ', '')
+    if ',' in s and '.' in s:
+        s = s.replace(',', '')
+    elif ',' in s:
+        s = s.replace(',', '.')
+    try:
+        return float(s)
+    except ValueError:
+        return np.nan
+
+
+def _load_and_filter(file_path):
+    """
+    Load Google Ads CSV, detect separator, find time column,
+    filter to EUR campaign totals.
+    """
+    with open(file_path, 'r', encoding='utf-8-sig') as f:
+        first_lines = [f.readline() for _ in range(5)]
+    sep = ';' if any(';' in line for line in first_lines) else ','
+
+    df = pd.read_csv(file_path, skiprows=2, sep=sep, encoding='utf-8-sig')
+    all_cols = df.columns.tolist()
+
+    col_time = _find_time_column(df.columns)
+    if not col_time:
+        print(f"❌ No time column found. Available columns:\n{all_cols}")
+        return None, None
+
+    print(f"✓ Time column: '{col_time}'")
+
+    if 'Currency code' in df.columns:
+        df = df[df['Currency code'] == 'EUR']
+
+    if 'Campaign status' in df.columns:
+        total_mask = df['Campaign status'].astype(str).str.contains('Total', case=False, na=False)
+        if total_mask.any():
+            df = df[total_mask]
+
+    if col_time in df.columns:
+        df = df[df[col_time].astype(str).str.strip() != 'Total']
+        df = df[df[col_time].astype(str).str.strip() != '']
+
+    if len(df) == 0:
+        print("❌ No data after filtering.")
+        return None, None
+
+    print(f"✓ {len(df)} rows after filtering")
+    return df, col_time
+
+
+def _find_column(df, name):
+    """Case-insensitive column lookup."""
+    return next((c for c in df.columns if name.lower() == c.lower()), None)
+
+
+# =============================================================================
+# CPA CORRELATION ANALYSIS
+# =============================================================================
+
+def correlation_cpa_analysis(file_path):
+    """
+    Correlates CPA (Cost / conv.) with performance metrics.
+    Uses Spearman correlation and IQR outlier removal.
+
+    X-axis: Cost / conv.
+    Y-axis: Conv. rate, Cost, Avg. CPC, Avg. CPM, CTR, Conversions,
+            Avg. impr. freq. / user, Conv. value / cost
+    """
+    df, col_time = _load_and_filter(file_path)
+    if df is None:
+        return
+
+    x_metric = 'Cost / conv.'
+    y_metrics = [
+        'Conv. rate', 'Cost', 'Avg. CPC', 'Avg. CPM',
+        'CTR', 'Conversions', 'Avg. impr. freq. / user', 'Conv. value / cost'
+    ]
+
+    # Clean metrics
+    for m in [x_metric] + y_metrics:
+        col = _find_column(df, m)
+        if col:
+            df[col] = df[col].apply(_clean_numeric_value)
+
+    sns.set(style="whitegrid")
+    x_col = _find_column(df, x_metric)
+
+    if not x_col:
+        print(f"❌ '{x_metric}' not found. Available: {list(df.columns)}")
+        return
+
+    plots = 0
+    for y_name in y_metrics:
+        y_col = _find_column(df, y_name)
+        if not y_col:
+            print(f" ⚠️ {y_name}: not found")
+            continue
+
+        subset = df[[x_col, y_col]].dropna()
+        if len(subset) <= 1 or subset[x_col].nunique() <= 1:
+            print(f" ⚠️ {y_name}: insufficient data")
+            continue
+
+        # Spearman on original data
+        corr, pval = stats.spearmanr(subset[x_col], subset[y_col])
+        sig = '*' if pval < 0.05 else ''
+        color = 'green' if pval < 0.05 else 'gray'
+
+        # IQR outlier removal for visualization only (1 pass)
+        q1_x, q3_x = subset[x_col].quantile(0.25), subset[x_col].quantile(0.75)
+        iqr_x = q3_x - q1_x
+        q1_y, q3_y = subset[y_col].quantile(0.25), subset[y_col].quantile(0.75)
+        iqr_y = q3_y - q1_y
+
+        clean = subset[
+            (subset[x_col] >= q1_x - 1.5 * iqr_x) &
+            (subset[x_col] <= q3_x + 1.5 * iqr_x) &
+            (subset[y_col] >= q1_y - 1.5 * iqr_y) &
+            (subset[y_col] <= q3_y + 1.5 * iqr_y)
+        ]
+
+        plt.figure(figsize=(7, 5))
+        sns.regplot(
+            x=clean[x_col], y=clean[y_col],
+            scatter_kws={'alpha': 0.6, 's': 40},
+            line_kws={'color': 'red', 'linestyle': '--', 'alpha': 0.7}
+        )
+        plt.title(
+            f'{x_col} vs {y_col}\n'
+            f'ρ = {corr:.4f}{sig} (Spearman) | n = {len(clean)} | Grouped by: {col_time}'
+        )
+        plt.xlabel(x_col)
+        plt.ylabel(y_col)
+        plt.annotate(
+            f'ρ = {corr:.3f}{sig}\np = {pval:.4f}\nn = {len(subset)} (raw)',
+            xy=(0.05, 0.95), xycoords='axes fraction',
+            fontsize=10, fontweight='bold', color=color, va='top',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8)
+        )
+        plt.tight_layout()
+        plt.show()
+        print(f" ✓ {y_name}: ρ={corr:.4f}{sig} (p={pval:.4f})")
+        plots += 1
+
+    if plots:
+        print(f"\n✅ {plots} plots generated")
+        print("   * = statistically significant (p < 0.05)")
+    else:
+        print("❌ No plots generated")
+
+
+# =============================================================================
+# CLI
+# =============================================================================
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) < 2:
+        print("Usage: python correlation_analysis.py <path_to_csv>")
+        print("\nOr import:")
+        print("  from correlation_analysis import correlation_cpa_analysis")
+    else:
+        correlation_cpa_analysis(sys.argv[1])
