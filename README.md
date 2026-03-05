@@ -4,9 +4,6 @@ Automated correlation analysis tool for Google Ads performance reports. Generate
 
 ## What It Does
 
-Two analysis functions that read exported Google Ads CSV reports and produce correlation plots:
-
-- **`correlation_google_ads_analysis()`** — Measures how **Average Impression Frequency per User** correlates with efficiency metrics (Conv. Rate, CPA, Cost, CPC, CPM, CTR).
 - **`correlation_cpa_analysis()`** — Measures how **Cost per Conversion (CPA)** correlates with performance metrics, using Spearman correlation and IQR-based outlier removal for more robust results.
 
 ## Data Requirements
@@ -23,9 +20,6 @@ The script automatically filters to `Total: Campaigns` rows in `EUR` currency an
 
 ```python
 from correlation_analysis import correlation_google_ads_analysis, correlation_cpa_analysis
-
-# Impression frequency correlations
-correlation_google_ads_analysis('path/to/your_report.csv')
 
 # CPA correlations (with outlier removal + Spearman)
 correlation_cpa_analysis('path/to/your_report.csv')
